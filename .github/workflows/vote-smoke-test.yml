@@ -22,7 +22,7 @@ jobs:
 
     steps:
       - name: Check out the PR head commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false

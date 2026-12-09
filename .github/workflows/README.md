@@ -41,6 +41,7 @@ docker logs vote-smoke; docker rm -f vote-smoke
 
 - **Host port conflict (a problem in the CI check, not the app).** My first local run published to a fixed host port 8080, which another service on my machine was already using. `docker run` failed with `address already in use` and the check went red for a reason unrelated to the vote app. I changed the workflow to let Docker pick a free port and read it back with `docker port`. A busy port on the host can no longer cause a false failure.
 - **Startup timing.** In my local runs the first probe returned `000` (no connection) because gunicorn was still booting its workers. The second probe, about 2s later, got 200. A single `curl` straight after `docker run` would therefore fail intermittently, which is why the check polls up to a time limit.
+- **Deprecated action runtime (a problem in the CI check).** The first hosted run passed but warned that `actions/checkout@v4` targets the deprecated Node 20. I bumped it to `actions/checkout@v5` (Node 24) so the check runs without warnings.
 - **Checking that the check can fail.** I ran the same steps locally against two broken containers built from the same image. One started a missing gunicorn module and went red at once (exit code 3, `ModuleNotFoundError` in the logs). The other started a process that never listens on port 80 and went red at the timeout (`last status: 000`). I made no application changes.
 
 ## Limitation
@@ -52,6 +53,7 @@ The check only proves that the vote web process starts and renders `/`. Redis is
 | Item | Value |
 |---|---|
 | Baseline commit | `63e9150ca17af4ed05880d4245e486481f73fcb4` |
-| Final tested commit (PR head) | _filled in after the hosted run_ |
-| Runner | GitHub-hosted `ubuntu-24.04`, _versions from run log_ |
+| Workflow commit tested on the hosted runner | `2ca24eb` (final workflow). Later commits change this README only. Every run prints the exact commit it tested in the *Record tested commit* step, and the PR description links the final green run |
+| First hosted run | [run 48356408662](https://github.com/Lanrewadge/example-voting-app/actions/runs/48356408662) on `b100204`: green, `GET /` returned HTTP 200 on attempt 2 |
+| Runner | GitHub-hosted `ubuntu-24.04` (Ubuntu 24.04.5 LTS), Docker 28.0.4, Buildx v0.39.1, curl 8.5.0, gunicorn 27.0.1 (inside the image) |
 | Local equivalent run | Ubuntu 22.04.5 (WSL2), Docker 29.1.3, Buildx v0.30.1, curl 7.81.0, gunicorn 27.0.1 (inside the image) |

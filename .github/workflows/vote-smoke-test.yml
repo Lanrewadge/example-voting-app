@@ -1,0 +1,89 @@
+name: Vote image smoke test
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vote-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  vote-smoke-test:
+    name: Build vote image and require HTTP 200 on /
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      IMAGE: vote-smoke:${{ github.event.pull_request.head.sha }}
+      CONTAINER: vote-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+      READY_TIMEOUT_SECONDS: "60"
+
+    steps:
+      - name: Check out the PR head commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Record tested commit and tool versions
+        run: |
+          echo "Tested commit: $(git rev-parse HEAD)"
+          echo "Runner OS:     $(lsb_release -ds)"
+          docker version --format 'Docker:        client {{.Client.Version}}, server {{.Server.Version}}'
+          echo "Buildx:        $(docker buildx version)"
+          echo "curl:          $(curl --version | head -n 1)"
+
+      - name: Build vote image (final stage of ./vote/Dockerfile)
+        run: docker build --file vote/Dockerfile --target final --tag "$IMAGE" vote
+
+      - name: Start container (port 80 published to a free loopback port)
+        run: |
+          docker run --detach --name "$CONTAINER" --publish "127.0.0.1::80" "$IMAGE"
+          host_port=$(docker port "$CONTAINER" 80/tcp | head -n 1 | awk -F: '{print $NF}')
+          echo "Container port 80 is published on 127.0.0.1:${host_port}"
+          echo "HOST_PORT=${host_port}" >> "$GITHUB_ENV"
+
+      - name: Smoke test - GET / must return HTTP 200
+        run: |
+          url="http://127.0.0.1:${HOST_PORT}/"
+          deadline=$((SECONDS + READY_TIMEOUT_SECONDS))
+          attempt=0
+          while true; do
+            attempt=$((attempt + 1))
+            state=$(docker inspect --format '{{.State.Status}}' "$CONTAINER")
+            if [ "$state" != "running" ]; then
+              exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$CONTAINER")
+              echo "::error title=Container not running::Container is '$state' (exit code $exit_code) before serving HTTP 200. See the container logs step."
+              exit 1
+            fi
+            # curl prints 000 on connection failure; -f is not used so the real status code is kept
+            code=$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 5 "$url" || true)
+            if [ "$code" = "200" ]; then
+              echo "PASS: GET $url returned HTTP 200 after $attempt attempt(s)"
+              echo "### Vote smoke test passed: \`GET /\` returned HTTP 200 (attempt $attempt)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [ "$SECONDS" -ge "$deadline" ]; then
+              echo "::error title=Smoke test failed::GET $url did not return HTTP 200 within ${READY_TIMEOUT_SECONDS}s (last status: $code, 000 = no connection). See the container logs step."
+              echo "### Vote smoke test FAILED: last status \`$code\` after ${READY_TIMEOUT_SECONDS}s" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Attempt $attempt: status $code, retrying in 2s"
+            sleep 2
+          done
+
+      - name: Container logs
+        if: always()
+        run: |
+          if docker container inspect "$CONTAINER" > /dev/null 2>&1; then
+            docker inspect --format 'State={{.State.Status}} ExitCode={{.State.ExitCode}} OOMKilled={{.State.OOMKilled}} Error={{.State.Error}}' "$CONTAINER"
+            docker logs --timestamps "$CONTAINER"
+          else
+            echo "No container was created (the build or docker run step failed)."
+          fi
+
+      - name: Remove test container
+        if: always()
+        run: docker rm --force "$CONTAINER" > /dev/null 2>&1 || true
